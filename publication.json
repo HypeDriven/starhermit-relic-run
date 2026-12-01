@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:06.147669+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:46:57.917291+00:00",
+    "coverArtUpdatedAt": "2026-12-01T21:36:20.171628+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:46:57.906979+00:00",
+      "deployedAt": "2026-12-01T21:36:20.160674+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Race through ancient ruins, turning, jumping, and sliding past hazards while collecting relic fragments.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:46:58.151Z",
-  "sourceCommit": "cb5008b2faacb8661f2b3d128bd3b96d2ab3afcd",
-  "bytesReceived": 3205158,
-  "archiveSha256": "e9fa3f1cc712405860b7fe3ca40855b20cb29109302d0638fdd5c21e678b40aa",
+  "publishedAt": "2026-12-01T21:36:20.383Z",
+  "sourceCommit": "358203df7d36094cb63fde5a23029bd6ae9c63e1",
+  "bytesReceived": 3205172,
+  "archiveSha256": "949fe903ac922d2bad6c5188f1ed39e137338b4eb1b12b9a7601b19288a1d1fc",
   "indexSha256": "7fb9f255b266e2bdda17aa23fd837508c0552ff05fcf62777d557bbdf87a3d17",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3205158,
+    "bytesReceived": 3205172,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
