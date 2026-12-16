@@ -1,5 +1,5 @@
 # Menus on a desktop window (tools/gen-plays.mjs; generated: do not edit): Help with the effective keys, Settings
-# (the colorblind-safe palette on), Profile, Friends & scores, the Daily screen, a Practice run paused by Escape,
+# (the colorblind-safe palette on), Profile, Friends & scores, the Daily screen, Runners & kit, a Practice run paused by Escape,
 # Resume, the Hint key, then left to end in the results, and back to the title.
 until 300 Relic Run
 frames 30
@@ -39,6 +39,15 @@ click =Daily Challenge
 until 60 Same course for every player today
 frames 10
 save daily
+click =Back
+until 60 Choose a mode
+frames 10
+click Open — Runners & kit
+until 60 unlocks at 150 fragments
+frames 10
+expect Sees forks 9 cells ahead instead of 6.
+expect Wayfarer
+save loadout
 click =Back
 until 60 Choose a mode
 frames 10

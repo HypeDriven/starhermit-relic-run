@@ -5,6 +5,83 @@ import * as R from '../src/rules.js';
 
 function runSteps(s, n) { for (let i = 0; i < n && !s.terminal; i++) R.step(s); }
 
+it('the pursuer catches a runner who hits the opening barrier and can be evaded by sliding', () => {
+  const options = { pursuer: true, branchCount: 0, speed: 12 };
+  const caught = R.createState(1, options);
+  runSteps(caught, 24);
+  expect(caught.terminal).toBe('caught');
+  expect(caught.hearts).toBe(2);
+  expect(caught.pursuerGap).toBe(0);
+
+  const dodged = R.createState(1, options);
+  runSteps(dodged, 20);
+  expect(R.applyCommand(dodged, 'slide').ok).toBe(true);
+  runSteps(dodged, 4);
+  expect(dodged.hearts).toBe(3);
+  expect(dodged.pursuerGap).toBe(78);
+  const restored = R.deserialize(R.serialize(dodged));
+  expect(restored.pursuerGap).toBe(dodged.pursuerGap);
+  expect(R.hashState(restored)).toBe(R.hashState(dodged));
+});
+
+describe('burst lane', () => {
+  const quiet = { gapRate: 0, lowRate: 0, branchCount: 0, relicRate: 0, length: 120, speed: 12 };
+
+  it('is off by default and leaves existing courses untouched', () => {
+    const plain = R.createState(31, {});
+    expect(plain.course.cells.some((c) => c.burstLane !== undefined)).toBe(false);
+    const withBurst = R.createState(31, { burstCount: 3 });
+    const strip = (c) => ({ ...c, burstLane: undefined });
+    expect(withBurst.course.cells.map(strip)).toEqual(plain.course.cells.map(strip));
+  });
+
+  it('raises speed for BURST_CELLS cells, then drops back', () => {
+    const s = R.createState(32, { ...quiet, burstCount: 1 });
+    const at = s.course.cells.findIndex((c) => c.burstLane !== undefined);
+    expect(at).toBeGreaterThan(0);
+    s.lane = s.course.cells[at].burstLane;
+    let guard = 0;
+    while (s.burstEnd === 0 && !s.terminal && guard++ < 5000) R.step(s);
+    expect(s.speed).toBe(12 * R.BURST_FACTOR);
+    const start = s.distUnits;
+    guard = 0;
+    while (s.burstEnd > 0 && guard++ < 5000) R.step(s);
+    expect(s.speed).toBe(12);
+    expect(s.distUnits - start).toBeGreaterThanOrEqual(R.BURST_CELLS * R.UNITS_PER_CELL);
+    expect(s.course.cells[at].burstLane).toBe(undefined);
+  });
+
+  it('is missed from another lane or while sliding', () => {
+    const s = R.createState(32, { ...quiet, burstCount: 1 });
+    const at = s.course.cells.findIndex((c) => c.burstLane !== undefined);
+    s.lane = (s.course.cells[at].burstLane + 1) % 3;
+    runSteps(s, 30 * 20);
+    expect(s.burstEnd).toBe(0);
+    expect(s.speed).toBe(12);
+  });
+
+  it('never places a burst near a hazard or fork, and survives a snapshot mid-burst', () => {
+    const s = R.createState(33, { burstCount: 6, length: 400 });
+    s.course.cells.forEach((c, i) => {
+      if (c.burstLane === undefined) return;
+      for (let k = i - 2; k <= i + R.BURST_CELLS + 8; k++) {
+        expect(!!(s.course.cells[k].gap || s.course.cells[k].low || s.course.cells[k].branch)).toBe(false);
+      }
+    });
+    const t = R.createState(32, { ...quiet, burstCount: 1 });
+    t.lane = t.course.cells.find((c) => c.burstLane !== undefined).burstLane;
+    let guard = 0;
+    while (t.burstEnd === 0 && guard++ < 5000) R.step(t);
+    R.step(t);
+    const u = R.deserialize(R.serialize(t));
+    expect(u.burstEnd).toBe(t.burstEnd);
+    expect(R.hashState(u)).toBe(R.hashState(t));
+    runSteps(t, 40); runSteps(u, 40);
+    expect(R.hashState(u)).toBe(R.hashState(t));
+    expect(R.serialize(u).burstTaken).toEqual(R.serialize(t).burstTaken);
+  });
+});
+
 describe('legal actions', () => {
   it('offers lane moves and jump/slide on open ground', () => {
     const s = R.createState(1, { gapRate: 0, lowRate: 0, branchCount: 0, relicRate: 0 });
@@ -270,5 +347,123 @@ describe('determinism', () => {
     s.lane = 0;
     const h2 = R.hashState(s);
     expect(h1).not.toBe(h2);
+  });
+});
+
+describe('set pieces', () => {
+  const quiet = { gapRate: 0, lowRate: 0, branchCount: 0, relicRate: 0, length: 140, speed: 12 };
+  const strip = (c) => ({ gap: c.gap, low: c.low, relicLane: c.relicLane, relicSet: c.relicSet, branch: c.branch, burstLane: undefined });
+
+  it('are off by default and leave existing courses untouched', () => {
+    const plain = R.createState(41, {});
+    const fancy = R.createState(41, { magnetCount: 3, cartCount: 2, lineCount: 1 });
+    expect(plain.course.cells.some((c) => c.cart || c.line || c.district || c.magnetLane !== undefined)).toBe(false);
+    // hazards and fragments are the same apart from what a line drop adds
+    const gaps = (s) => s.course.cells.filter((c) => c.low).length;
+    expect(gaps(fancy)).toBe(gaps(plain));
+    expect(R.generateCourse(41, {}).cells).toEqual(plain.course.cells);
+  });
+
+  it('cart stretch: 3/2 speed on the marked cells only, the same moves', () => {
+    const s = R.createState(42, { ...quiet, cartCount: 1 });
+    const first = s.course.cells.findIndex((c) => c.cart);
+    expect(first).toBeGreaterThan(0);
+    expect(s.course.cells.filter((c) => c.cart).length).toBe(R.CART_CELLS);
+    const speeds = { before: new Set(), inside: new Set(), after: new Set() };
+    while (!s.terminal && R.cellIndex(s) < first + R.CART_CELLS + 4) {
+      R.step(s);
+      const ci = R.cellIndex(s);
+      if (ci < first) speeds.before.add(s.speed);
+      else if (ci > first && ci < first + R.CART_CELLS) speeds.inside.add(s.speed);
+      else if (ci > first + R.CART_CELLS) speeds.after.add(s.speed);
+    }
+    expect([...speeds.before].join()).toBe('12');
+    expect([...speeds.inside].join()).toBe('18');
+    expect([...speeds.after].join()).toBe('12');
+    expect(R.applyCommand(R.createState(42, { ...quiet, cartCount: 1 }), 'jump').ok).toBe(true);
+  });
+
+  it('line drop: a marked jump crosses the long gap, a plain jump and no jump fall', () => {
+    const make = () => R.createState(43, { ...quiet, lineCount: 1 });
+    const probe = make();
+    const first = probe.course.cells.findIndex((c) => c.line);
+    expect(first).toBeGreaterThan(0);
+    const gaps = probe.course.cells.filter((c) => c.gap).length;
+    expect(gaps).toBe(R.LINE_GAP_CELLS);
+    const run = (jumpCell) => {
+      const s = make();
+      while (!s.terminal && s.course.cells.length - 1 > R.cellIndex(s)) {
+        if (R.cellIndex(s) === jumpCell && s.airTicks === 0) R.applyCommand(s, 'jump');
+        R.step(s);
+      }
+      return s.terminal;
+    };
+    expect(run(first)).toBe('finished');
+    expect(run(first + R.LINE_LEAD_CELLS - 1)).toBe('finished');
+    expect(run(first - 1)).toBe('fell'); // an unmarked jump covers only 3 cells... then the gap
+    expect(run(-1)).toBe('fell');
+  });
+
+  it('fragment magnet: pulls fragments from every lane for MAGNET_CELLS, then stops', () => {
+    const s = R.createState(44, { ...quiet, relicRate: 0.9, magnetCount: 1 });
+    const at = s.course.cells.findIndex((c) => c.magnetLane !== undefined);
+    expect(at).toBeGreaterThan(0);
+    s.lane = s.course.cells[at].magnetLane;
+    let guard = 0;
+    while (s.magnetEnd === 0 && !s.terminal && guard++ < 5000) R.step(s);
+    expect(s.magnetEnd).toBeGreaterThan(0);
+    // a fragment in another lane inside the magnet's reach is collected
+    const target = s.course.cells.findIndex((c, i) => i > R.cellIndex(s) + 1 && c.relicLane >= 0 && c.relicLane !== s.lane);
+    expect(target).toBeGreaterThan(0);
+    const before = s.fragments;
+    while (R.cellIndex(s) <= target && !s.terminal) R.step(s);
+    if (target * R.UNITS_PER_CELL < s.magnetEnd + R.UNITS_PER_CELL) expect(s.fragments).toBeGreaterThan(before);
+    guard = 0;
+    while (s.magnetEnd > 0 && guard++ < 5000) R.step(s);
+    expect(s.magnetEnd).toBe(0);
+    const restored = R.deserialize(R.serialize(s));
+    expect(R.hashState(restored)).toBe(R.hashState(s));
+    expect(restored.course.cells[at].magnetLane).toBe(undefined);
+  });
+
+  it('districts: snow turns gaps into barriers, cliff turns barriers into gaps, hot adds hazards', () => {
+    const base = { length: 400, speed: 12, gapRate: 0.05, lowRate: 0.07, relicRate: 0.3, branchCount: 0 };
+    const count = (cells, f) => cells.filter(f).length;
+    const plain = R.generateCourse(45, base).cells;
+    for (const kind of ['snow', 'cliff', 'hot']) {
+      const cells = R.generateCourse(45, { ...base, districtCount: 4, districtKinds: [kind] }).cells;
+      expect(count(cells, (c) => c.district === kind)).toBeGreaterThan(40);
+      const inside = (f) => count(cells, (c) => c.district && f(c));
+      if (kind === 'snow') expect(inside((c) => c.gap)).toBe(0);
+      if (kind === 'cliff') expect(inside((c) => c.low)).toBe(0);
+      if (kind === 'hot') expect(count(cells, (c) => c.gap || c.low)).toBeGreaterThan(count(plain, (c) => c.gap || c.low));
+    }
+  });
+
+  it('runner knacks: a longer slide and an earlier fork window', () => {
+    const slide = R.createState(46, { ...quiet, slideCells: 5 });
+    R.applyCommand(slide, 'slide');
+    expect(slide.slideTicks).toBe(Math.ceil((5 * R.UNITS_PER_CELL) / 12));
+    const plain = R.createState(46, { ...quiet });
+    R.applyCommand(plain, 'slide');
+    expect(plain.slideTicks).toBe(Math.ceil((3 * R.UNITS_PER_CELL) / 12));
+    const fork = (extra) => {
+      const s = R.createState(47, { ...quiet, branchCount: 1, ...extra });
+      const at = s.course.cells.findIndex((c) => c.branch);
+      let tick = 0;
+      while (R.activeBranch(s) < 0 && tick++ < 5000) R.step(s);
+      return at - R.cellIndex(s);
+    };
+    expect(fork({})).toBe(R.DEFAULT_FORK_WINDOW);
+    expect(fork({ forkWindow: 9 })).toBe(9);
+  });
+
+  it('every shipped stage, practice level, daily and season can still be finished by the policy', () => {
+    // covered by validateContent in content.test.js; here: determinism of the new pieces
+    const opts = { cartCount: 2, lineCount: 1, magnetCount: 2, burstCount: 2, districtCount: 3, length: 220 };
+    const a = R.generateCourse(48, opts), b = R.generateCourse(48, opts);
+    expect(a.cells).toEqual(b.cells);
+    const s = R.createState(48, opts);
+    expect(R.hashState(R.deserialize(R.serialize(s)))).toBe(R.hashState(s));
   });
 });

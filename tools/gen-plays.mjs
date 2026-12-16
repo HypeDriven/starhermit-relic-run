@@ -28,13 +28,15 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const COUNTDOWN = 144;
 const KEYS = { left: 'KeyA', right: 'KeyD', jump: 'KeyW', slide: 'KeyS' };
 
-function policy(s, collect) {
+function policy(s, collect, hazardLookahead) {
   const legal = legalActions(s);
   if (!legal.length) return null;
-  if (activeBranch(s) >= 0) return 'left';
+  if (activeBranch(s) >= 0) return s.genOpts.pursuer && s.distUnits % UNITS_PER_CELL === 0 ? null : 'left';
   const cells = s.course.cells;
   const ci = Math.floor(s.distUnits / UNITS_PER_CELL);
-  for (let d = 1; d <= 2; d++) {
+  // a marked cell: the jump carries across the line drop's long gap
+  if (cells[Math.min(ci, cells.length - 1)].line && legal.includes('jump')) return 'jump';
+  for (let d = 1; d <= hazardLookahead; d++) {
     const c = cells[Math.min(ci + d, cells.length - 1)];
     if (c.gap && legal.includes('jump')) return 'jump';
     if (c.low && legal.includes('slide')) return 'slide';
@@ -50,13 +52,13 @@ function policy(s, collect) {
 }
 
 /** The bot's run: commands as { t (the tick they follow), action }, the end and the score. */
-export function plan(seed, genOpts, { collect = true, maxMoves = Infinity } = {}) {
+export function plan(seed, genOpts, { collect = true, maxMoves = Infinity, hazardLookahead = 2 } = {}) {
   const s = createState(seed, genOpts);
   const cmds = [];
   let last = -10;
   while (!s.terminal && s.tick < 30 * 600) {
     if (s.tick - last >= 2 && cmds.length < maxMoves) {
-      const a = policy(s, collect);
+      const a = policy(s, collect, hazardLookahead);
       if (a && applyCommand(s, a).ok) { cmds.push({ t: s.tick, action: a }); last = s.tick; }
     }
     step(s);
@@ -65,14 +67,14 @@ export function plan(seed, genOpts, { collect = true, maxMoves = Infinity } = {}
 }
 
 /** Script lines from the frame after the starting click: keys (or touches on the tray) on their frames. */
-function runLines(p, { touch = null } = {}) {
+function runLines(p, { touch = null, touchFrames = 2 } = {}) {
   const out = [];
   let at = 1; // the next line's first frame
   for (const c of p.cmds) {
-    const frame = touch ? COUNTDOWN - 1 + 2 * c.t : COUNTDOWN + 1 + 2 * c.t;
+    const frame = touch ? COUNTDOWN + 1 - touchFrames + 2 * c.t : COUNTDOWN + 1 + 2 * c.t;
     if (frame < at) throw new Error(`command at tick ${c.t} too close to the one before`);
     if (frame - at >= 1) out.push(`frames ${frame - at - 1}`);
-    if (touch) { out.push(`touch ${touch[c.action]}`); at = frame + 2; }
+    if (touch) { out.push(`touch ${touch[c.action]}`); at = frame + touchFrames; }
     else { out.push(`key ${KEYS[c.action]} 1`); at = frame + 1; }
   }
   return out;
@@ -134,11 +136,33 @@ function challengeLandscapePlay() {
   return lines;
 }
 
+function pursuitPhonePlay() {
+  const c = CHALLENGES.find(({ id }) => id === 'challenge-pursuit');
+  // Jump and slide one cell before the hazard to leave a full tick of margin
+  // on each side of the touch-to-command handoff.
+  const p = plan(c.seed, c.genOpts, { collect: false, hazardLookahead: 1 });
+  checkFinish(c.name, p);
+  // Aim at the four tray centers. StarHermit 1.57 lifts the finger two frames
+  // after its down event, with no extra layout-settle wait for coordinates.
+  const tray = { left: '13% 96%', right: '87% 96%', jump: '38% 96%', slide: '63% 96%' };
+  return [
+    '# Portrait touch: let the pursuer catch you, then retry and evade it at the relic gate.',
+    '# viewport 390x844@2',
+    'until 300 Relic Run', 'frames 30', 'touch =Play', 'until 60 Choose a mode', 'frames 10',
+    'touch Open — Challenge', 'until 90 Challenges', 'frames 10', 'touch Run — Relic Pursuit',
+    'frames 164', 'expect Pursuer:', 'save closing-pursuer',
+    'until 300 Run complete', 'expect The pursuer caught you.', 'save caught-by-pursuer',
+    'touch =Retry', ...runLines(p, { touch: tray, touchFrames: 3 }), 'save evading-pursuer',
+    'until 500 Run complete', 'expect You reached the relic gate!', `expect =${p.score.total}`,
+    'save cleared-pursuit',
+  ];
+}
+
 function menusPlay() {
   return [
     ...header([
       'Menus on a desktop window (tools/gen-plays.mjs; generated: do not edit): Help with the effective keys, Settings',
-      '(the colorblind-safe palette on), Profile, Friends & scores, the Daily screen, a Practice run paused by Escape,',
+      '(the colorblind-safe palette on), Profile, Friends & scores, the Daily screen, Runners & kit, a Practice run paused by Escape,',
       'Resume, the Hint key, then left to end in the results, and back to the title.',
     ]),
     'until 300 Relic Run', 'frames 30', 'click =Help', 'until 60 How to play', 'frames 10', 'expect ArrowLeft / A', 'save help', 'click =Back', 'until 60 Daily Challenge', 'frames 10',
@@ -146,6 +170,7 @@ function menusPlay() {
     'click =Profile', 'until 60 Student of the Ruins', 'frames 10', 'save profile', 'click =Back', 'until 60 Daily Challenge', 'frames 10',
     'click =Friends', 'until 60 Friends & scores', 'frames 10', 'expect Offline - showing locally saved records.', 'save friends', 'click =Back', 'until 60 Daily Challenge', 'frames 10',
     'click =Daily Challenge', 'until 60 Same course for every player today', 'frames 10', 'save daily', 'click =Back', 'until 60 Choose a mode', 'frames 10',
+    'click Open — Runners & kit', 'until 60 unlocks at 150 fragments', 'frames 10', 'expect Sees forks 9 cells ahead instead of 6.', 'expect Wayfarer', 'save loadout', 'click =Back', 'until 60 Choose a mode', 'frames 10',
     'click Open — Practice', 'until 60 Unranked. Restart freely', 'frames 10', 'click Run — Easy', 'frames 148', 'key KeyH 1', 'frames 1', 'save practice-hint',
     'key Escape 1', 'until 60 Leave run', 'frames 10', 'save paused', 'click =Resume', 'until 2400 Run complete', 'frames 20', 'expect =Practice run - unranked.', 'save practice-results',
     'click =Back to title', 'until 60 Daily Challenge', 'frames 10', 'click =Profile', 'until 60 Total runs', 'frames 10', 'save profile-after',
@@ -171,7 +196,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const tierBench = ['# Graphics-level bench (tools/gen-plays.mjs; generated: do not edit): Practice Easy with no input, 600 frames measured from its countdown.',
     'until 300 Relic Run', 'frames 30', 'click =Play', 'until 60 Choose a mode', 'frames 10', 'click Open — Practice', 'until 60 Unranked. Restart freely', 'frames 10',
     'click Run — Easy', 'frames 5', 'measure start', 'frames 600', 'measure stop'];
-  const files = { 'tier-bench.play': tierBench, 'journey.play': journeyPlay(), 'lessons-phone.play': lessonsPhonePlay(), 'challenge-landscape.play': challengeLandscapePlay(), 'menus.play': menusPlay() };
+  const files = { 'tier-bench.play': tierBench, 'journey.play': journeyPlay(), 'lessons-phone.play': lessonsPhonePlay(), 'challenge-landscape.play': challengeLandscapePlay(), 'pursuit-phone.play': pursuitPhonePlay(), 'menus.play': menusPlay() };
   for (const [name, lines] of Object.entries(files)) {
     writeFileSync(join(out, name), lines.join('\n') + '\n');
     console.log(`tests/native/${name}: ${lines.length} lines`);

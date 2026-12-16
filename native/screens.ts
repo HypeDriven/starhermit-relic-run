@@ -38,9 +38,9 @@ import { N, S, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
-  app, backToTitle, challengeRun, click, command, copyInvite, hintPressed, idleProgressText, leaderboardLine, lessonRun, leaveRun,
+  app, backToTitle, challengeRun, chooseKit, chooseRunner, click, command, copyInvite, hintPressed, idleProgressText, leaderboardLine, lessonRun, leaveRun,
   mirrorText, nextRecommended, open, openDaily, openFriends, openOverlay, overlayBack, pauseRun, practiceRun, progress, resetLessons,
-  resumeRun, retry, runProgressText, touchOnly, signIn, stageRect, stageRun, startDaily, startRun, today, uiRects,
+  resumeRun, retry, runProgressText, runStatus, touchOnly, signIn, stageRect, stageRun, startDaily, startRun, today, uiRects,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -126,6 +126,7 @@ function drawScreensImmediate(): void {
       case "settings": page("settings", L, settingsScreen, 640); break;
       case "friends": page("friends", L, friendsScreen, 640); break;
       case "profile": page("profile", L, profileScreen, 640); break;
+      case "loadout": page("loadout", L, loadoutScreen, 640); break;
     }
   }
   if (app.focusNext) {
@@ -296,7 +297,8 @@ function modeScreen(w: number): void {
     item("mode-d", w, T("Daily Challenge"), T("One shared seed per UTC day · ranked"), { btn: { ...open1("mode-daily", openDaily), name: `${T("Open")} — ${T("Daily Challenge")}` } });
     item("mode-l", w, T("Learn"), T("Four short lessons · one mechanic at a time"), { btn: { ...open1("mode-learn", () => { click(); open("learn"); }), name: `${T("Open")} — ${T("Learn")}` } });
     item("mode-p", w, T("Practice"), T("Selectable difficulty · restart & undo · unranked"), { btn: { ...open1("mode-practice", () => { click(); open("practice"); }), name: `${T("Open")} — ${T("Practice")}` } });
-    item("mode-c", w, T("Challenge"), T("Constrained variants: move limits, speed targets · ranked"), { btn: { ...open1("mode-challenge", () => { click(); open("challenge"); }), name: `${T("Open")} — ${T("Challenge")}` } });
+    item("mode-c", w, T("Challenge"), T("Move limits, speed targets and pursuit"), { btn: { ...open1("mode-challenge", () => { click(); open("challenge"); }), name: `${T("Open")} — ${T("Challenge")}` } });
+    item("mode-r", w, T("Runners & kit"), T("Earn runners with a knack and a kit from fragments"), { btn: { ...open1("mode-loadout", () => { click(); open("loadout"); }), name: `${T("Open")} — ${T("Runners & kit")}` } });
   }, { spacing: 8, width: w });
   backButton();
 }
@@ -354,10 +356,45 @@ function practiceScreen(w: number): void {
 function challengeScreen(w: number): void {
   heading("h2", T("Challenges"), w);
   ui.column("challenge-list", () => {
-    Content.CHALLENGES.forEach((c, i) => item(`challenge-${i + 1}-item`, w, T(c.name), T(c.description), {
+    // the open season's limited map is listed after the standing challenges
+    const season = Content.activeSeason(today());
+    const list = season ? [...Content.CHALLENGES, Content.seasonChallenge(season)] : Content.CHALLENGES;
+    list.forEach((c, i) => item(`challenge-${i + 1}-item`, w, T(c.name), T(c.description), {
+      ...(c.season ? { badge: { text: T("limited map"), done: false } } : {}),
       btn: { id: `challenge-${i + 1}`, text: T("Run"), style: "btn", name: `${T("Run")} — ${T(c.name)}`, act: () => { click(); startRun(challengeRun(c)); } },
     }));
   }, { spacing: 8, width: w });
+  backButton(() => { click(); open("mode"); });
+}
+
+function loadoutScreen(w: number, L: Layout): void {
+  heading("h2", T("Runners & kit"), w);
+  const p = progress();
+  para(T("Fragments collected across all runs unlock more. You have {n}. A runner's knack applies to unranked runs only; the kit is cosmetic.", { n: p.totals.fragments }), w, "muted", "loadout-summary");
+  const listW = w - 14;
+  const chosenRunner = Progress.chosenRunner(p).id, chosenKit = Progress.chosenKit(p).id;
+  const lockText = (at: number): string => T("unlocks at {n} fragments", { n: at });
+  const list = (): void => {
+    heading("h3", T("Runners"), listW);
+    for (const r of Progress.RUNNERS) {
+      const open = Progress.runnerUnlocked(p, r.id), on = chosenRunner === r.id;
+      item(`runner-${r.id}-item`, listW, T(r.name), open ? T(r.knackText) : `${T(r.knackText)} · ${lockText(r.unlockAt)}`, {
+        ...(on ? { badge: { text: T("chosen"), done: true } } : {}),
+        btn: { id: `runner-${r.id}`, text: open ? (on ? T("Chosen") : T("Choose")) : T("Locked"), style: open && !on ? "btn" : "btn-secondary", disabled: !open || on, name: `${open ? T("Choose") : T("Locked")} — ${T(r.name)}`, act: () => chooseRunner(r.id) },
+      });
+    }
+    heading("h3", T("Kit"), listW);
+    for (const k of Progress.KITS) {
+      const open = Progress.kitUnlocked(p, k.id), on = chosenKit === k.id;
+      const kind = k.kind === "hat" ? T("a hat") : k.kind === "companion" ? T("a companion") : T("nothing worn");
+      item(`kit-${k.id}-item`, listW, T(k.name), open ? kind : `${kind} · ${lockText(k.unlockAt)}`, {
+        ...(on ? { badge: { text: T("worn"), done: true } } : {}),
+        btn: { id: `kit-${k.id}`, text: open ? (on ? T("Worn") : T("Wear")) : T("Locked"), style: open && !on ? "btn" : "btn-secondary", disabled: !open || on, name: `${open ? T("Wear") : T("Locked")} — ${T(k.name)}`, act: () => chooseKit(k.id) },
+      });
+    }
+  };
+  ui.scrollArea("loadout-list", { width: w, height: Math.max(150, L.lh * 0.46) }, () => ui.column("loadout-col", list, { spacing: 8, width: listW }),
+    frame().frame - app.openedFrame <= 6 ? { scrollTo: { top: 0 } } : undefined);
   backButton(() => { click(); open("mode"); });
 }
 
@@ -407,6 +444,7 @@ function resultsScreen(w: number): void {
     const a = Progress.ACHIEVEMENTS.find((x) => x.id === id);
     if (a) para(T("Achievement unlocked: {name}", { name: T(a.name) }), w, "text");
   }
+  for (const name of R.unlocks) para(T("Unlocked: {name}", { name: T(name) }), w, "text", "results-unlock");
   const bw = Math.min(w, 340);
   gap(2);
   ui.column("results-buttons", () => {
@@ -536,7 +574,9 @@ function runView(L: Layout): void {
   const maxHearts = s.genOpts.hearts || Rules.MAX_HEARTS;
   const hearts = T("hearts") + " " + "●".repeat(Math.max(0, s.hearts)) + "○".repeat(Math.max(0, maxHearts - s.hearts));
   const stats = `${bd.total} ${T("pts")} · ${s.fragments} ${T("fragments")} · ${hearts} · ${T("speed {v} m/s", { v: (s.speed / 2).toFixed(1) })}`;
-  const objective = app.run.objective();
+  const status = runStatus(s);
+  const objective = (s.pursuerGap === null ? app.run.objective() : T("Pursuer: {n} m behind", { n: (s.pursuerGap / (Rules.UNITS_PER_CELL / 2)).toFixed(1) })) +
+    (status.length ? " · " + status.join(" · ") : "");
   const textCls = L.short ? "hud-text-small" : "hud-text";
   const pad = 10;
   const avail = L.sw - 2 * pad;

@@ -57,6 +57,19 @@ function bandParams(band) {
   };
 }
 
+// Set pieces by band (all opt-in rules options; the tutorial band has none):
+// speed bursts and fragment magnets from band 2 on, cart stretches and ruin
+// districts from band 3, line drops from band 4.
+function bandPieces(band) {
+  if (band < 1) return {};
+  return {
+    burstCount: Math.min(3, band),
+    magnetCount: Math.min(3, band),
+    ...(band >= 2 ? { cartCount: Math.min(2, band - 1), districtCount: Math.min(3, band - 1) } : {}),
+    ...(band >= 3 ? { lineCount: band - 2 } : {}),
+  };
+}
+
 const STAGE_NAMES = [
   'First Steps', 'The Old Causeway', 'Cracked Flagstones', 'Vine Gate', 'Sunken Plaza',
   'Fern Gallery', 'Broken Colonnade', 'Mastery: Roots', 'Twin Forks', 'Mossy Steps',
@@ -72,7 +85,7 @@ function buildStages() {
   const stages = [];
   for (let i = 0; i < 40; i++) {
     const band = Math.floor(i / 8); // 0..4
-    const p = bandParams(band);
+    const p = { ...bandParams(band), ...bandPieces(band) };
     const mastery = (i + 1) % 8 === 0;
     const tutorial = i < 4;
     const mechanics = { turn: true, jump: true, slide: true, collect: true };
@@ -171,8 +184,8 @@ export function getLesson(id) {
 // --- Practice difficulties ------------------------------------------------------
 export const PRACTICE_DIFFICULTIES = {
   easy: { label: 'Easy', genOpts: { ...bandParams(0), length: 160, timeLimitTicks: 30 * 200 } },
-  medium: { label: 'Medium', genOpts: { ...bandParams(2), timeLimitTicks: 30 * 160 } },
-  hard: { label: 'Hard', genOpts: { ...bandParams(4), timeLimitTicks: 30 * 120 } },
+  medium: { label: 'Medium', genOpts: { ...bandParams(2), ...bandPieces(2), timeLimitTicks: 30 * 160 } },
+  hard: { label: 'Hard', genOpts: { ...bandParams(4), ...bandPieces(4), timeLimitTicks: 30 * 120 } },
 };
 
 // --- Challenges ------------------------------------------------------------------
@@ -193,10 +206,60 @@ export const CHALLENGES = [
     seed: (hashString('challenge-swift') ^ 0x5ebe) >>> 0,
     theme: 'dusk-canopy', ranked: true,
   },
+  {
+    id: 'challenge-pursuit', name: 'Relic Pursuit',
+    description: 'Dodge hazards and choose a fork to stay ahead of the pursuer.',
+    constraint: { type: 'pursuit' },
+    genOpts: { ...bandParams(0), length: 100, speed: 12, branchCount: 0, pursuer: true },
+    seed: (hashString('challenge-pursuit') ^ 0x5c4a) >>> 0,
+    theme: 'rootbound-vault', ranked: false,
+  },
 ];
 
 export function getChallenge(id) {
-  return CHALLENGES.find((c) => c.id === id) || null;
+  return CHALLENGES.find((c) => c.id === id) || SEASONS.map(seasonChallenge).find((c) => c.id === id) || null;
+}
+
+// --- Seasonal ruins ----------------------------------------------------------------
+// A limited map with its own hazard mix: it opens on `from` (MM-DD, UTC), closes
+// after `to`, and is listed under Challenge only while open. Unranked.
+export const SEASONS = [
+  {
+    id: 'season-frostfall', name: 'Frostfall Ruins', from: '12-01', to: '01-15', theme: 'moss-cistern',
+    description: 'Limited map: snow settles on the causeway and barriers are everywhere.',
+    genOpts: { ...bandParams(2), districtCount: 4, districtKinds: ['snow'], magnetCount: 3, cartCount: 1 },
+  },
+  {
+    id: 'season-highwater', name: 'Highwater Cliffs', from: '03-01', to: '04-15', theme: 'sunstone-court',
+    description: 'Limited map: the spring flood opens gaps in the causeway. Line drops cross the widest.',
+    genOpts: { ...bandParams(2), districtCount: 4, districtKinds: ['cliff'], lineCount: 2, burstCount: 1 },
+  },
+  {
+    id: 'season-embertide', name: 'Embertide Ruins', from: '06-15', to: '08-15', theme: 'rootbound-vault',
+    description: 'Limited map: the stones bake and hazards come thick and fast. Bursts help.',
+    genOpts: { ...bandParams(2), districtCount: 4, districtKinds: ['hot'], burstCount: 3, magnetCount: 1 },
+  },
+];
+
+/** Whether a season is open on a UTC date key (YYYY-MM-DD); a season may span New Year. */
+export function seasonOpen(season, dateKey) {
+  const md = String(dateKey).slice(5, 10);
+  return season.from <= season.to ? md >= season.from && md <= season.to : md >= season.from || md <= season.to;
+}
+
+/** The open season on a date, or null. */
+export function activeSeason(dateKey = utcDateKey()) {
+  return SEASONS.find((x) => seasonOpen(x, dateKey)) || null;
+}
+
+/** A season as a Challenge entry. */
+export function seasonChallenge(season) {
+  return {
+    id: season.id, name: season.name, description: season.description, season: true,
+    constraint: { type: 'season' },
+    genOpts: { ...season.genOpts }, seed: (hashString(season.id) ^ 0x5ea50) >>> 0,
+    theme: season.theme, ranked: false,
+  };
 }
 
 // --- Daily: deterministic from UTC date ------------------------------------------
@@ -214,7 +277,7 @@ export function dailyContent(dateKey = utcDateKey()) {
     id: `daily-${dateKey}`,
     dateKey,
     seed: dailySeedFor(dateKey),
-    genOpts: { ...bandParams(2) },
+    genOpts: { ...bandParams(2), ...bandPieces(3) },
     theme: THEMES[hashString(dateKey) % THEMES.length].id,
     ranked: true,
   };
@@ -274,6 +337,7 @@ export function validateContent(content = { STAGES, LESSONS, CHALLENGES }) {
   stages.forEach((st) => checkEntry(st, 'stage'));
   lessons.forEach((l) => checkEntry(l, 'lesson'));
   challenges.forEach((c) => checkEntry(c, 'challenge'));
+  SEASONS.forEach((x) => checkEntry(seasonChallenge(x), 'season'));
   // daily seeds: check a spread of deterministic days
   for (const dk of ['2026-01-01', '2026-06-15', '2026-12-31']) {
     checkEntry(dailyContent(dk), 'daily');
@@ -289,6 +353,9 @@ function validatorPolicy(s) {
   const ci = Math.floor(s.distUnits / 24);
   const atFork = activeBranch(s) >= 0;
   if (atFork) return 'left'; // safe route always
+  // a marked cell: the jump carries across the line drop's gap
+  const here = cells[Math.min(ci, cells.length - 1)];
+  if (here && here.line && legal.includes('jump')) return 'jump';
   // look ahead 2 cells
   for (let d = 1; d <= 2; d++) {
     const c = cells[Math.min(ci + d, cells.length - 1)];

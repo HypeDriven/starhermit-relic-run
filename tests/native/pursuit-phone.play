@@ -1,0 +1,41 @@
+# Portrait touch: let the pursuer catch you, then retry and evade it at the relic gate.
+# viewport 390x844@2
+until 300 Relic Run
+frames 30
+touch =Play
+until 60 Choose a mode
+frames 10
+touch Open — Challenge
+until 90 Challenges
+frames 10
+touch Run — Relic Pursuit
+frames 164
+expect Pursuer:
+save closing-pursuer
+until 300 Run complete
+expect The pursuer caught you.
+save caught-by-pursuer
+touch =Retry
+frames 184
+touch 63% 96%
+frames 32
+touch 38% 96%
+frames 36
+touch 63% 96%
+frames 22
+touch 13% 96%
+frames 62
+touch 38% 96%
+frames 36
+touch 63% 96%
+frames 32
+touch 38% 96%
+frames 32
+touch 63% 96%
+frames 28
+touch 38% 96%
+save evading-pursuer
+until 500 Run complete
+expect You reached the relic gate!
+expect =749
+save cleared-pursuit

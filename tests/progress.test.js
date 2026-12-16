@@ -81,3 +81,22 @@ test('legacy settings keys and groups', () => {
   assert.deepEqual(P.optionsFromSettings({ controls: { leftHanded: false }, accessibility: { timingAssist: true } }), { leftHanded: false, timingAssist: true });
   assert.deepEqual(P.pickOptions({ leftHanded: 'yes', colorblind: true }), { colorblind: true });
 });
+
+test('runners and kit unlock from the total fragments; the loadout is kept and falls back when locked', () => {
+  const p = P.blank();
+  assert.deepEqual(p.loadout, { runner: 'wayfarer', kit: 'none' });
+  assert.equal(P.runnerUnlocked(p, 'glider'), false);
+  p.totals.fragments = 150;
+  p.loadout.runner = 'glider';
+  assert.equal(P.chosenRunner(p).id, 'glider');
+  assert.deepEqual(P.chosenRunner(p).knack, { slideCells: 5 });
+  p.loadout.runner = 'pathfinder';
+  assert.equal(P.chosenRunner(p).id, 'wayfarer', 'a locked choice is not used');
+  assert.deepEqual(P.newlyUnlocked(40, 260), { runners: ['glider'], kit: ['moss-cap', 'sun-crown'] });
+  assert.deepEqual(P.newlyUnlocked(100, 160), { runners: ['glider'], kit: [] });
+  const n = P.normalize({ loadout: { runner: 'glider', kit: 'stone-owl' }, totals: { fragments: 5 } });
+  assert.deepEqual(n.loadout, { runner: 'glider', kit: 'stone-owl' });
+  assert.equal(P.chosenKit(n).id, 'none');
+  assert.deepEqual(P.normalize({ loadout: { runner: 'x', kit: 3 } }).loadout, { runner: 'wayfarer', kit: 'none' });
+  assert.deepEqual(P.merge(n, P.blank()).loadout, n.loadout);
+});

@@ -6,8 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { STAGES, LESSONS, CHALLENGES, THEMES, PRACTICE_DIFFICULTIES } from '../src/content.js';
-import { ACHIEVEMENTS } from '../src/progress.js';
+import { STAGES, LESSONS, CHALLENGES, SEASONS, THEMES, PRACTICE_DIFFICULTIES } from '../src/content.js';
+import { ACHIEVEMENTS, RUNNERS, KITS } from '../src/progress.js';
 
 const ROOT = new URL('../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, ROOT), 'utf8');
@@ -25,7 +25,9 @@ export function usedKeys() {
   for (const k of [
     ...STAGES.flatMap((s) => [s.name, s.difficulty, s.tutorial].filter(Boolean)),
     ...LESSONS.flatMap((l) => [l.name, l.intro, l.prompt, l.goalText]),
-    ...CHALLENGES.flatMap((c) => [c.name, c.description]),
+    ...[...CHALLENGES, ...SEASONS].flatMap((c) => [c.name, c.description]),
+    ...RUNNERS.flatMap((r) => [r.name, r.knackText]),
+    ...KITS.map((k) => k.name),
     ...THEMES.map((t) => t.name),
     ...Object.values(PRACTICE_DIFFICULTIES).map((d) => d.label),
     ...ACHIEVEMENTS.flatMap((a) => [a.name, a.description]),

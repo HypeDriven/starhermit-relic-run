@@ -25,11 +25,11 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 // step, before that step's tick, as the browser build applied it between
 // ticks. The runner is drawn between ticks by the frame's interpolation.
 import "./i18n.ts";
-import { levelSettings, clipboard, frame, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, setTargetFps } from "starhermit:engine";
+import { levelSettings, clipboard, frame, onFixedUpdate, onPreferencesChange, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate } from "starhermit:engine";
 import { onAction, onGesture, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { Content, Progress, Rules, Session, type Action, type Breakdown, type Challenge, type Daily, type GenOpts, type Lesson, type Snapshot, type Stage, type Terminal } from "./game.ts";
+import { Content, Progress, Rules, Session, type Action, type Breakdown, type Challenge, type Daily, type GenOpts, type Lesson, type Snapshot, type Stage, type State, type Terminal } from "./game.ts";
 import * as audio from "./audio.ts";
 import { N, S, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -38,7 +38,7 @@ import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { applyContrast, initStyles } from "./style.ts";
 
-export type Screen = "title" | "mode" | "journey" | "learn" | "practice" | "challenge" | "daily" | "pause" | "results" | "help" | "settings" | "friends" | "profile";
+export type Screen = "title" | "mode" | "journey" | "learn" | "practice" | "challenge" | "daily" | "pause" | "results" | "help" | "settings" | "friends" | "profile" | "loadout";
 export type Machine = "title" | "countdown" | "active" | "paused" | "results";
 export type Mode = "journey" | "learn" | "daily" | "practice" | "challenge";
 export interface RunConfig {
@@ -51,6 +51,8 @@ export interface Results {
   breakdown: Breakdown;
   progress: (() => string) | null;
   achievements: string[];
+  /** Runners and kit pieces this run's fragments unlocked (display names). */
+  unlocks: string[];
   canNext: boolean;
 }
 
@@ -119,7 +121,7 @@ export function show(screen: Screen | null, focus: string | null = null): void {
   ui.setFocus(null);
 }
 const FIRST: Partial<Record<Screen, string>> = {
-  title: "btn-play", mode: "mode-journey", journey: "stage-1", learn: "lesson-1", practice: "practice-easy", challenge: "challenge-1",
+  title: "btn-play", mode: "mode-journey", journey: "stage-1", learn: "lesson-1", practice: "practice-easy", challenge: "challenge-1", loadout: "btn-back",
   daily: "btn-daily-start", pause: "btn-resume", results: "btn-retry", help: "btn-back", settings: "set-leftHanded", friends: "btn-back", profile: "btn-back",
 };
 /** A screen, focusing its first control (none on touch devices: a later Enter must not press it; screens.ts decides when it draws). */
@@ -146,16 +148,18 @@ export function stageRun(st: Stage): RunConfig {
 export function lessonRun(l: Lesson): RunConfig {
   return { mode: "learn", lesson: l, seed: l.seed, genOpts: l.genOpts, theme: "emerald-overgrowth", ranked: false, label: () => T("Lesson: {name}", { name: T(l.name) }), objective: () => T(l.goalText) };
 }
+/** The chosen runner's knack (a rules option); only unranked runs use it, so the boards stay comparable. */
+function knack(): Partial<GenOpts> { return Progress.chosenRunner(progress()).knack; }
 export function practiceRun(diff: string): RunConfig {
   const d = Content.PRACTICE_DIFFICULTIES[diff]!;
   const seed = (Date.now() % 0x7fffffff) >>> 0;
   return {
-    mode: "practice", difficulty: diff, seed, genOpts: d.genOpts, theme: "moss-cistern", ranked: false,
+    mode: "practice", difficulty: diff, seed, genOpts: { ...d.genOpts, ...knack() }, theme: "moss-cistern", ranked: false,
     label: () => T("Practice ({level})", { level: T(d.label) }), objective: () => T("Reach the end. U undoes a few seconds."),
   };
 }
 export function challengeRun(c: Challenge): RunConfig {
-  return { mode: "challenge", challenge: c, seed: c.seed, genOpts: c.genOpts, theme: c.theme, ranked: true, label: () => T("Challenge: {name}", { name: T(c.name) }), objective: () => T(c.description) };
+  return { mode: "challenge", challenge: c, seed: c.seed, genOpts: c.ranked ? c.genOpts : { ...c.genOpts, ...knack() }, theme: c.theme, ranked: c.ranked, label: () => T("Challenge: {name}", { name: T(c.name) }), objective: () => T(c.description) };
 }
 function dailyRun(d: Daily): RunConfig {
   return {
@@ -183,7 +187,7 @@ export function idleProgressText(): string {
   const done = Object.values(p.journey.completed).filter((r) => r.finished).length;
   return T("{done} of {total} stages finished · {runs} runs · {fragments} fragments.", { done, total: Content.STAGES.length, runs: p.totals.runs, fragments: p.totals.fragments });
 }
-const CONSTRAINT_NAMES: Record<string, string> = { "move-limit": N("move limit"), "speed-target": N("speed target") };
+const CONSTRAINT_NAMES: Record<string, string> = { "move-limit": N("move limit"), "speed-target": N("speed target"), pursuit: N("pursuit"), season: N("limited map") };
 export function runProgressText(cfg: RunConfig): string {
   const p = progress();
   if (cfg.mode === "journey") return T("Stage {n} of {total} · unlocked through stage {unlocked}.", { n: cfg.stage!.index + 1, total: Content.STAGES.length, unlocked: p.journey.unlocked });
@@ -196,8 +200,9 @@ export function runProgressText(cfg: RunConfig): string {
 
 // ------------------------------------------------------------------ the run
 function buildScene(seed: number, genOpts: Partial<GenOpts>, themeId: string): void {
+  render.setKit(Progress.chosenKit(progress()).id);
   const theme = Content.THEMES.find((t) => t.id === themeId) ?? Content.THEMES[0]!;
-  render.buildCourse(Rules.createState(seed, genOpts).course.cells, theme, (seed ^ 0xdec0) >>> 0);
+  render.buildCourse(Rules.createState(seed, genOpts).course.cells, theme, (seed ^ 0xdec0) >>> 0, genOpts.pursuer === true);
 }
 
 /** main.js startRun: a fresh session, the course, the countdown. */
@@ -277,6 +282,45 @@ export function nextRecommended(): void {
   open("mode");
 }
 
+// ------------------------------------------------------------------ runners and kit
+export function chooseRunner(id: string): void {
+  const p = progress();
+  if (!Progress.runnerUnlocked(p, id)) return;
+  click();
+  p.loadout.runner = id;
+  persist();
+  const r = Progress.RUNNERS.find((x) => x.id === id)!;
+  announce(T("{name} chosen. {knack}", { name: T(r.name), knack: T(r.knackText) }));
+}
+export function chooseKit(id: string): void {
+  const p = progress();
+  if (!Progress.kitUnlocked(p, id)) return;
+  click();
+  p.loadout.kit = id;
+  persist();
+  render.setKit(id);
+  const k = Progress.KITS.find((x) => x.id === id)!;
+  announce(id === "none" ? T("No kit worn.") : T("{name} worn.", { name: T(k.name) }));
+}
+
+/** The live set-piece status the HUD adds to its objective line (burst, magnet, cart stretch, line drop, district). */
+export function runStatus(s: State): string[] {
+  const out: string[] = [];
+  const left = (end: number): number => Math.max(1, Math.ceil((end - s.distUnits) / Rules.UNITS_PER_CELL));
+  if (s.burstEnd > 0) out.push(T("Burst {n}", { n: left(s.burstEnd) }));
+  if (s.magnetEnd > 0) out.push(T("Magnet {n}", { n: left(s.magnetEnd) }));
+  const here = s.course.cells[Math.min(Math.floor(s.distUnits / Rules.UNITS_PER_CELL), s.course.cells.length - 1)];
+  if (here?.cart) out.push(T("Cart stretch"));
+  if (here?.line) out.push(T("Line drop: jump now!"));
+  if (here?.district) out.push(T(DISTRICT_NAMES[here.district]!));
+  return out;
+}
+const DISTRICT_NAMES: Record<string, string> = { snow: N("Snow district"), cliff: N("Cliff district"), hot: N("Hot district") };
+const DISTRICT_NOTES: Record<string, string> = {
+  snow: N("Snow district: barriers are common - slide."), cliff: N("Cliff district: gaps are common - jump."), hot: N("Hot district: hazards come thick and fast."),
+};
+const PICKUP_NOTES = { burst: N("Speed burst! Faster for a few cells."), magnet: N("Fragment magnet! Fragments in every lane are pulled in.") };
+
 // ------------------------------------------------------------------ commands
 /** A command from the player, applied at the start of the next fixed step (main.js command()). */
 export function command(action: Action): void {
@@ -327,6 +371,10 @@ export function showHint(): void {
     const c = cells[i]!, n = i - ci;
     if (c.gap) { toast(() => T("Gap in {n} - jump (UP) just before it.", { n })); return; }
     if (c.low) { toast(() => T("Low barrier in {n} - slide (DOWN) under it.", { n })); return; }
+    if (c.line && !cells[i - 1]?.line) { toast(() => T("Line drop in {n} - jump (UP) while on the marked cells.", { n })); return; }
+    if (c.cart && !cells[i - 1]?.cart) { toast(() => T("Cart stretch in {n} - you will go faster.", { n })); return; }
+    if (c.burstLane !== undefined) { const lane = LANE_NAMES[c.burstLane]!; toast(() => T("Speed burst in {n}, {lane} lane.", { n, lane: T(lane) })); return; }
+    if (c.magnetLane !== undefined) { const lane = LANE_NAMES[c.magnetLane]!; toast(() => T("Fragment magnet in {n}, {lane} lane.", { n, lane: T(lane) })); return; }
     if (c.relicLane >= 0) { const lane = LANE_NAMES[c.relicLane]!; toast(() => T("Fragment in {n}, {lane} lane.", { n, lane: T(lane) })); return; }
   }
   toast(() => T("Path is clear. Keep running."));
@@ -359,6 +407,10 @@ export function mirrorText(): string {
     if (c.branch) { if (i >= s.branchResolved) parts.push(T("fork in {n} (left=safe, right=risk)", { n: d })); }
     else if (c.gap) parts.push(T("gap in {n}", { n: d }));
     else if (c.low) parts.push(T("barrier in {n}", { n: d }));
+    else if (c.line && !cells[i - 1]?.line) parts.push(T("line drop in {n} (jump on the marked cells)", { n: d }));
+    else if (c.cart && !cells[i - 1]?.cart) parts.push(T("cart stretch in {n}", { n: d }));
+    else if (c.burstLane !== undefined) parts.push(T("speed burst in {n} ({lane} lane)", { n: d, lane: T(LANE_NAMES[c.burstLane]!) }));
+    else if (c.magnetLane !== undefined) parts.push(T("fragment magnet in {n} ({lane} lane)", { n: d, lane: T(LANE_NAMES[c.magnetLane]!) }));
     else if (c.relicLane >= 0) parts.push(T("fragment in {n} ({lane} lane)", { n: d, lane: T(LANE_NAMES[c.relicLane]!) }));
   }
   const route = s.route === "risk" ? T("On the risk route (x2 fragments). ") : "";
@@ -377,7 +429,10 @@ function onTerminal(terminal: Terminal): void {
   const iso = new Date(platform.nowMs()).toISOString();
   const grant = (id: string): void => { if (Progress.unlock(p, id, iso)) earned.push(id); };
   p.totals.runs++;
+  const fragmentsBefore = p.totals.fragments;
   p.totals.fragments += s.fragments;
+  const won = Progress.newlyUnlocked(fragmentsBefore, p.totals.fragments);
+  const unlocks = [...won.runners.map((id) => Progress.RUNNERS.find((r) => r.id === id)!.name), ...won.kit.map((id) => Progress.KITS.find((k) => k.id === id)!.name)];
   if (terminal === "finished") grant("first-finish");
   if (p.totals.fragments >= 1000) grant("fragments-1000");
 
@@ -416,12 +471,12 @@ function onTerminal(terminal: Terminal): void {
   }
   persist();
 
-  const headlineKey = ({ finished: N("You reached the relic gate!"), crashed: N("The vines brought you down."), fell: N("You fell into the ruins."), "time-up": N("The light faded - time up.") } as Record<string, string>)[terminal] ?? N("Run over");
-  app.results = { headline: () => T("{headline} - {n} pts", { headline: T(headlineKey), n: bd.total }), breakdown: bd, progress: prog, achievements: earned, canNext };
+  const headlineKey = ({ finished: N("You reached the relic gate!"), crashed: N("The vines brought you down."), fell: N("You fell into the ruins."), "time-up": N("The light faded - time up."), caught: N("The pursuer caught you.") } as Record<string, string>)[terminal] ?? N("Run over");
+  app.results = { headline: () => T("{headline} - {n} pts", { headline: T(headlineKey), n: bd.total }), breakdown: bd, progress: prog, achievements: earned, unlocks, canNext };
   open("results");
   announce(T("{headline}. Final score {n}.", { headline: T(headlineKey), n: bd.total }), true);
   // signed in: Journey, Daily and Challenge runs post their total; the results show the rank
-  if (platform.signedIn() && (run.mode === "journey" || run.mode === "daily" || run.mode === "challenge")) {
+  if (platform.signedIn() && run.ranked) {
     app.lb = "posting";
     const mine = app.sess;
     void platform.postScore(Math.max(0, bd.total)).then((r) => { if (app.sess === mine) app.lb = r; });
@@ -567,8 +622,11 @@ onFixedUpdate(() => {
   app.sub = 0;
   const sess = app.sess, before = sess.state;
   const prevFrag = before.fragments, prevBonus = before.setBonuses, prevHearts = before.hearts;
+  const prevBurst = before.burstEnd, prevMagnet = before.magnetEnd;
+  const prevCell = Math.floor(before.distUnits / Rules.UNITS_PER_CELL);
   Session.advance(sess, 1);
   const s = sess.state;
+  setPieceCues(s, prevCell, prevBurst, prevMagnet);
   if (app.run!.mode === "practice" && s.tick % 60 === 0 && !s.terminal) {
     undoRing.push(Session.snapshot(sess));
     if (undoRing.length > 6) undoRing.shift();
@@ -585,21 +643,23 @@ onFixedUpdate(() => {
   if (s.terminal) onTerminal(s.terminal);
 });
 
-let frameDt = 0;
-/** The game's frame cap (host API 1.49 setTargetFps, set only on a change): 30 on phone levels
- * (levelIndex <= 3) under a finger; none otherwise, the title included (the idle course shows
- * behind its wash). The run steps on the fixed update, so play is unchanged. The engine sets it
- * aside while its menus are open, and the player's frame-rate limit still applies. */
-let frameCap = -1;
-function capFrames(): void {
-  const cap = frame().levelIndex <= 3 && primaryPointer() === "coarse" ? 30 : 0;
-  if (cap === frameCap) return;
-  frameCap = cap;
-  setTargetFps(cap || null);
+/** Toasts and sounds when a pickup is taken or a marked stretch starts (the cue QA asks for on first meeting a mechanic). */
+function setPieceCues(s: State, prevCell: number, prevBurst: number, prevMagnet: number): void {
+  if (s.terminal) return;
+  if (s.burstEnd > 0 && prevBurst === 0) { audio.event("collect"); toast(() => T(PICKUP_NOTES.burst)); }
+  if (s.magnetEnd > 0 && prevMagnet === 0) { audio.event("collect"); toast(() => T(PICKUP_NOTES.magnet)); }
+  const ci = Math.floor(s.distUnits / Rules.UNITS_PER_CELL);
+  if (ci === prevCell) return;
+  const cells = s.course.cells, c = cells[Math.min(ci, cells.length - 1)], was = cells[Math.max(0, prevCell)];
+  if (!c) return;
+  if (c.line && !was?.line) toast(() => T("Line drop: jump while on the marked cells to cross the long gap."));
+  if (c.cart && !was?.cart) toast(() => T("Cart stretch: faster, same moves - keep turning, jumping and sliding."));
+  if (c.district && c.district !== was?.district) toast(() => T(DISTRICT_NOTES[c.district!]!));
 }
+
+let frameDt = 0;
 onUpdate((dt) => {
   frameDt = Math.min(0.1, dt);
-  capFrames();
   applyLook();
   applyContrast(ui.preferences().highContrast);
   audio.update();

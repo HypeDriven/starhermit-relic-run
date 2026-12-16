@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const fallback = join(homedir(), 'sh/runtime/1.55.0/starhermit-1.55.0-linux-x86_64/starhermit');
+const fallback = join(homedir(), 'sh/runtime/1.62.0/starhermit-1.62.0-linux-x86_64/starhermit');
 const exe = process.env.STARHERMIT || (existsSync(fallback) ? fallback : null);
 const tsc = process.env.TSC || join(homedir(), 'sh/runtime/ts/node_modules/.bin/tsc');
 let failed = 0;
@@ -51,8 +51,10 @@ try {
 const { dailyPlay } = await import('../tools/gen-plays.mjs');
 writeFileSync(join(root, 'tests', 'native', 'daily.today.play'), dailyPlay(Date.now()).join('\n') + '\n');
 for (const f of readdirSync(join(root, 'tests', 'native')).filter((n) => n.endsWith('.play')).sort()) {
+  // tier-bench.play only feeds tools/engine-tier-bench.mjs (a 600-frame wall-clock measurement); it does not finish under the offscreen render check, so it runs only with TIER_BENCH=1.
+  if (f === 'tier-bench.play' && !process.env.TIER_BENCH) { console.log(`SKIP ${f}: set TIER_BENCH=1`); continue; }
   try {
-    execFileSync(exe, ['.', '--render-check', '--no-motion-blur', '--guest', '--script', `tests/native/${f}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync(exe, ['.', '--render-check', '--no-motion-blur', '--guest', '--script', `tests/native/${f}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 600000 });
     console.log(`ok - ${f}`);
   } catch (e) { fail(f, e); }
 }

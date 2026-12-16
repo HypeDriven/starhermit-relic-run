@@ -31,7 +31,7 @@ describe('content registry', () => {
 
   it('challenges declare constraints', () => {
     expect(C.CHALLENGES.length).toBeGreaterThanOrEqual(2);
-    for (const c of C.CHALLENGES) expect(c.constraint.type).toMatch(/move-limit|speed-target/);
+    for (const c of C.CHALLENGES) expect(c.constraint.type).toMatch(/move-limit|speed-target|pursuit/);
   });
 });
 
@@ -89,5 +89,32 @@ describe('golden journey stages', () => {
       R.step(s);
     }
     expect(s.terminal).toBe('finished');
+  });
+});
+
+describe('seasons', () => {
+  it('open on their dates (a season may span New Year) and list as unranked challenges', () => {
+    expect(C.activeSeason('2026-12-05').id).toBe('season-frostfall');
+    expect(C.activeSeason('2027-01-15').id).toBe('season-frostfall');
+    expect(C.activeSeason('2027-01-16')).toBe(null);
+    expect(C.activeSeason('2027-03-10').id).toBe('season-highwater');
+    expect(C.activeSeason('2027-07-04').id).toBe('season-embertide');
+    expect(C.activeSeason('2027-10-01')).toBe(null);
+    for (const x of C.SEASONS) {
+      const c = C.seasonChallenge(x);
+      expect(c.ranked).toBe(false);
+      expect(c.constraint.type).toBe('season');
+      expect(C.getChallenge(c.id).seed).toBe(c.seed);
+    }
+  });
+  it('every shipped course with set pieces validates', () => {
+    const r = C.validateContent();
+    expect(r.errors).toEqual([]);
+  });
+  it('the journey adds set pieces band by band', () => {
+    expect(C.STAGES[0].genOpts.burstCount).toBe(undefined);
+    expect(C.STAGES[8].genOpts.burstCount).toBe(1);
+    expect(C.STAGES[39].genOpts.lineCount).toBe(2);
+    expect(C.STAGES[39].genOpts.districtCount).toBe(3);
   });
 });

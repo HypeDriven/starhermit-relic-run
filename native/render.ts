@@ -64,8 +64,16 @@ let keyLight: DirectionalLight | null = null;
 let envTex: Texture | null = null;
 let sky: Mesh | null = null;
 let player: Group | null = null;
+let pursuer: Group | null = null;
+let showPursuer = false;
 let motes: InstancedMesh | null = null;
+interface Pickups { mesh: InstancedMesh; cell: number[]; lane: number[]; gone: boolean[]; flat: boolean }
+let kitId = "none";
+let kitGroup: Group | null = null;
+let companion: Group | null = null;
+let airTotal = 3, lastAir = 0;
 interface Pools {
+  bursts: Pickups; magnets: Pickups;
   relics: InstancedMesh; relicBase: [number, number, number][]; relicCell: number[]; relicGone: boolean[];
   relicMat: Material & { color: Color; emissive?: Color }; branchMat: Material & { emissiveIntensity?: number };
 }
@@ -246,10 +254,16 @@ export function setColorblind(on: boolean): void {
 
 // -- the course ----------------------------------------------------------------------------------------
 /** buildCourseScene(course, theme, seed): the course's meshes; collected relics follow the state each frame. */
-export function buildCourse(courseCells: Cell[], th: Theme, seed: number): void {
+/** The earned kit worn by the runner (a hat or a companion); applies to the next build and to the runner now. */
+export function setKit(id: string): void {
+  kitId = id;
+  if (player) attachKit();
+}
+export function buildCourse(courseCells: Cell[], th: Theme, seed: number, pursuit = false): void {
   cells = courseCells;
   theme = th;
   decorSeed = seed >>> 0;
+  showPursuer = pursuit;
   build();
 }
 
@@ -458,6 +472,58 @@ function build(): void {
   strips.movable = false;
   world.add(strips);
 
+  // set pieces: cart stretches, line drops, ruin districts (still scenery) and the pickups (spinning)
+  const strip = (width: number, mat: Std, y: number, list: [number, number][]): void => {
+    if (!list.length) return;
+    const mesh = new InstancedMesh(new BoxGeometry(width, 0.05, CELL_DEPTH * 0.98), mat, list.length);
+    list.forEach(([x, ci], idx) => { m4.makeTranslation(x, y, ci * CELL_DEPTH); mesh.setMatrixAt(idx, m4); });
+    mesh.count = list.length;
+    mesh.movable = false;
+    world!.add(mesh);
+  };
+  const cartList: [number, number][] = [], lineList: [number, number][] = [];
+  const districtList: Record<string, [number, number][]> = { snow: [], cliff: [], hot: [] };
+  for (let i = 0; i < nCells; i++) {
+    const c = cells[i]!;
+    if (c.cart) cartList.push([0, i]);
+    if (c.line) lineList.push([0, i]);
+    if (c.district && !c.gap) {
+      districtList[c.district]!.push([LANE_X[0]! + 1.2, i], [LANE_X[2]! - 1.2, i]);
+    }
+  }
+  strip(LANE_SPACING * 3, surface({ color: 0xe0a030, emissive: 0xb06a10, emissiveIntensity: 0.55, roughness: 0.6 }) as Std, GROUND_Y + 0.03, cartList);
+  strip(LANE_SPACING * 3, surface({ color: 0x40d0e8, emissive: 0x108aa0, emissiveIntensity: 0.7, roughness: 0.4 }) as Std, GROUND_Y + 0.03, lineList);
+  const districtStyle: Record<string, [number, number, number]> = { snow: [0xeaf6ff, 0x6aa0c0, 0.35], cliff: [0x4a4852, 0x202028, 0.1], hot: [0xe0502a, 0xb02a08, 0.8] };
+  for (const kind of Object.keys(districtList)) {
+    const st = districtStyle[kind]!;
+    strip(0.5, surface({ color: st[0], emissive: st[1], emissiveIntensity: st[2], roughness: 0.7 }) as Std, GROUND_Y + 0.04, districtList[kind]!);
+  }
+  // each line drop's rope runs over its gap
+  const ropeMat = surface({ color: 0x40d0e8, emissive: 0x108aa0, emissiveIntensity: 0.7 }) as Std;
+  for (let i = 0; i < nCells; i++) {
+    if (!cells[i]!.line || (i > 0 && cells[i - 1]!.line)) continue;
+    let j = i; while (j < nCells && cells[j]!.line) j++;
+    let k = j; while (k < nCells && cells[k]!.gap) k++;
+    if (k === j) continue;
+    const rope = new Mesh(new BoxGeometry(0.12, 0.12, (k - i) * CELL_DEPTH), ropeMat);
+    rope.position.set(0, GROUND_Y + 0.12, ((i + k - 1) / 2) * CELL_DEPTH);
+    rope.movable = false;
+    world.add(rope);
+  }
+  const pickups = (key: "burstLane" | "magnetLane", geo: ConeGeometry | CylinderGeometry, mat: Std, flat: boolean): Pickups => {
+    const cell: number[] = [], lane: number[] = [];
+    for (let i = 0; i < nCells; i++) { const l = cells![i]![key]; if (l !== undefined) { cell.push(i); lane.push(l); } }
+    const mesh = new InstancedMesh(geo, mat, Math.max(1, cell.length));
+    mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+    mesh.count = cell.length;
+    world!.add(mesh);
+    return { mesh, cell, lane, gone: cell.map(() => false), flat };
+  };
+  const burstMat = surface({ color: 0xff8a2a, emissive: 0xff6010, emissiveIntensity: 1.1, roughness: 0.3 }) as Std;
+  const magnetMat = surface({ color: 0xb070ff, emissive: 0x7030e0, emissiveIntensity: 1.1, roughness: 0.3 }) as Std;
+  const burstPickups = pickups("burstLane", new ConeGeometry(0.4, 1.0, 6), burstMat, false);
+  const magnetPickups = pickups("magnetLane", new CylinderGeometry(0.5, 0.5, 0.12, 20), magnetMat, true);
+
   // decoration: pillars + vegetation, from the deterministic decoration stream
   const nPillars = Math.floor(nCells / fol.pillarEvery) * 2;
   const pillars = new InstancedMesh(new CylinderGeometry(0.45, 0.55, 3.4, seg(det ? 10 : 7, 5)), M.pillarStone!, Math.max(1, nPillars));
@@ -529,14 +595,79 @@ function build(): void {
   }
   player.traverse((o) => { if (o instanceof Mesh) o.castShadow = shadowsOn; });
   world.add(player);
+  attachKit();
+  pursuer = null;
+  if (showPursuer) {
+    pursuer = new Group();
+    const cloak = new Mesh(new ConeGeometry(0.56, 1.61, 8), surface({ color: 0x4d2344, roughness: 0.88 }));
+    cloak.rotation.z = Math.PI;
+    cloak.position.y = 0.81;
+    const mask = new Mesh(new SphereGeometry(0.33, 10, 8), surface({ color: 0xffc080, emissive: 0x61351a, roughness: 0.7 }));
+    mask.position.y = 1.69;
+    pursuer.add(cloak, mask);
+    world.add(pursuer);
+  }
 
   pools = {
+    bursts: burstPickups, magnets: magnetPickups,
     relics, relicBase, relicCell, relicGone: relicCell.map(() => false),
     relicMat: M.relic! as Material & { color: Color; emissive?: Color }, branchMat: M.branch! as Material & { emissiveIntensity?: number },
   };
   scene.add(world);
   buildMotes();
   placeKeyLight(0);
+}
+
+const KIT_PARTS: Record<string, () => Group> = {
+  "moss-cap": () => {
+    const g = new Group();
+    const cap = new Mesh(new SphereGeometry(0.3, 12, 8), surface({ color: 0x3f8a3c, roughness: 0.9 }));
+    cap.scale.set(1, 0.55, 1);
+    cap.position.y = 1.6;
+    g.add(cap);
+    return g;
+  },
+  "sun-crown": () => {
+    const g = new Group();
+    const gold = surface({ color: 0xffd060, emissive: 0xb88020, emissiveIntensity: 0.6, roughness: 0.3, metalness: 0.4 });
+    const band = new Mesh(new CylinderGeometry(0.28, 0.28, 0.12, 14), gold);
+    band.position.y = 1.62;
+    g.add(band);
+    for (let k = 0; k < 5; k++) {
+      const tip = new Mesh(new ConeGeometry(0.06, 0.2, 4), gold);
+      const a = (k / 5) * PI * 2;
+      tip.position.set(Math.cos(a) * 0.24, 1.78, Math.sin(a) * 0.24);
+      g.add(tip);
+    }
+    return g;
+  },
+  firefly: () => {
+    const g = new Group();
+    g.add(new Mesh(new SphereGeometry(0.1, 10, 8), surface({ color: 0xfff0a0, emissive: 0xffe060, emissiveIntensity: 2.4 })));
+    return g;
+  },
+  "stone-owl": () => {
+    const g = new Group();
+    const stone = surface({ color: 0x8a8a82, roughness: 0.9 });
+    const body = new Mesh(new CapsuleGeometry(0.13, 0.16, 4, 8), stone);
+    const eyeMat = surface({ color: 0xffe9a0, emissive: 0xffd060, emissiveIntensity: 1.2 });
+    for (const sx of [-0.06, 0.06]) { const eye = new Mesh(new SphereGeometry(0.035, 6, 6), eyeMat); eye.position.set(sx, 0.08, 0.1); g.add(eye); }
+    g.add(body);
+    return g;
+  },
+};
+/** The runner's kit: hats sit on the head, companions ride beside it. */
+function attachKit(): void {
+  if (!player) return;
+  if (kitGroup) { player.remove(kitGroup); kitGroup = null; }
+  if (companion && world) { world.remove(companion); }
+  companion = null;
+  const make = KIT_PARTS[kitId];
+  if (!make) return;
+  const g = make();
+  g.traverse((o) => { if (o instanceof Mesh) o.castShadow = false; });
+  if (kitId === "moss-cap" || kitId === "sun-crown") { kitGroup = g; player.add(g); }
+  else { companion = g; world?.add(g); }
 }
 
 /** Fireflies / pollen motes: one instanced draw, animated entirely on the GPU. */
@@ -578,6 +709,8 @@ function placeKeyLight(focusZ: number): void {
 // -- per-frame update ------------------------------------------------------------------------------
 const tmpM = new Matrix4(), tmpQ = new Quaternion(), tmpV = new Vector3(), tmpS = new Vector3(1, 1, 1);
 const UP = new Vector3(0, 1, 0);
+const POINT_AHEAD = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), PI / 2);
+const FACE_FRONT = POINT_AHEAD;
 function writeRelic(k: number, animate: boolean): void {
   const p = pools!, b = p.relicBase[k]!;
   if (p.relicGone[k]) { tmpM.makeScale(0.001, 0.001, 0.001); tmpM.setPosition(b[0], b[1], b[2]); }
@@ -614,8 +747,10 @@ export function drawRun(state: State, frac: number, dt: number): void {
   const x = LANE_X[state.lane]!;
   const det = detailed();
   let y = GROUND_Y;
+  if (state.airTicks > lastAir) airTotal = state.airTicks;
+  lastAir = state.airTicks;
   if (state.airTicks > 0) {
-    const total = Math.max(1, Math.ceil((3 * UNITS_PER_CELL) / state.speed));
+    const total = Math.max(1, airTotal);
     const t = Math.min(1, 1 - (state.airTicks - moving) / total);
     y += Math.sin(t * PI) * 1.6;
   } else if (det && motionOn() && state.slideTicks === 0 && !state.terminal) {
@@ -624,6 +759,10 @@ export function drawRun(state: State, frac: number, dt: number): void {
   player.position.set(x, y, z);
   player.scale.y = state.slideTicks > 0 ? 0.45 : 1;
   player.rotation.y = reducedMotion ? 0 : Math.sin(state.tick * 0.2) * 0.06;
+  if (pursuer && state.pursuerGap !== null) {
+    const gap = state.pursuerGap * CELL_DEPTH / UNITS_PER_CELL;
+    pursuer.position.set(x + 0.84, GROUND_Y, z - gap);
+  }
 
   // relic collection: hide collected instances (the cell list is authoritative); detailed + motion: spin and bob
   const p = pools;
@@ -637,6 +776,28 @@ export function drawRun(state: State, frac: number, dt: number): void {
     if (changed || (animate && !gone && Math.abs(p.relicBase[k]![2] - z) < 60)) { writeRelic(k, animate); dirty = true; }
   }
   if (dirty) p.relics.instanceMatrix.needsUpdate = true;
+  for (const pk of [p.bursts, p.magnets]) {
+    const key = pk === p.bursts ? "burstLane" : "magnetLane";
+    for (let k = 0; k < pk.cell.length; k++) {
+      const c = state.course.cells[pk.cell[k]!];
+      pk.gone[k] = !c || c[key] === undefined;
+      const px = LANE_X[pk.lane[k]!]!, pz = pk.cell[k]! * CELL_DEPTH;
+      if (pk.gone[k]) { tmpM.makeScale(0.001, 0.001, 0.001); tmpM.setPosition(px, GROUND_Y + 0.9, pz); }
+      else {
+        const spin = animate ? time * 2 + k : 0;
+        if (pk.flat) tmpQ.setFromAxisAngle(UP, spin).multiply(FACE_FRONT); // a disc facing the runner, spinning upright
+        else tmpQ.copy(POINT_AHEAD); // an arrowhead pointing down the track
+        tmpV.set(px, GROUND_Y + 0.95 + (animate ? Math.sin(time * 2.4 + k) * 0.1 : 0), pz);
+        tmpM.compose(tmpV, tmpQ, tmpS);
+      }
+      pk.mesh.setMatrixAt(k, tmpM);
+    }
+    pk.mesh.instanceMatrix.needsUpdate = true;
+  }
+  if (companion) {
+    const bob = motionOn() ? Math.sin(time * 4) * 0.12 : 0;
+    companion.position.set(x + (kitId === "firefly" ? Math.cos(time * 2.2) * 0.7 : 0.78), y + (kitId === "firefly" ? 1.5 + bob : 1.15 + bob * 0.3), z + (kitId === "firefly" ? Math.sin(time * 2.2) * 0.4 : 0.1));
+  }
 
   // camera: smoothed follow; reduced motion = no shake
   const targetX = x * CAMERA.lateralFollow;

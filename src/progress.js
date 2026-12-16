@@ -30,6 +30,34 @@ export const ACHIEVEMENTS = [
   { id: 'fragments-1000', name: 'Hoard of the Ancients', description: 'Collect 1000 fragments in total.' },
 ];
 
+// Runners with a knack and the earned kit unlock from the fragments collected
+// across all runs (totals.fragments). A knack is a rules option (src/rules.js);
+// it applies to unranked runs only, so the ranked boards stay comparable.
+// The kit is cosmetic: a hat or a companion that rides along.
+export const RUNNERS = [
+  { id: 'wayfarer', name: 'Wayfarer', knackText: 'The steady runner. No knack.', unlockAt: 0, knack: {} },
+  { id: 'glider', name: 'Glider', knackText: 'Slides for 5 cells instead of 3.', unlockAt: 150, knack: { slideCells: 5 } },
+  { id: 'pathfinder', name: 'Pathfinder', knackText: 'Sees forks 9 cells ahead instead of 6.', unlockAt: 400, knack: { forkWindow: 9 } },
+];
+export const KITS = [
+  { id: 'none', name: 'No kit', kind: 'none', unlockAt: 0 },
+  { id: 'moss-cap', name: 'Moss Cap', kind: 'hat', unlockAt: 50 },
+  { id: 'sun-crown', name: 'Sun Crown', kind: 'hat', unlockAt: 250 },
+  { id: 'firefly', name: 'Firefly', kind: 'companion', unlockAt: 600 },
+  { id: 'stone-owl', name: 'Stone Owl', kind: 'companion', unlockAt: 1000 },
+];
+const unlocked = (list, id, p) => { const e = list.find((x) => x.id === id); return !!e && p.totals.fragments >= e.unlockAt; };
+export const runnerUnlocked = (p, id) => unlocked(RUNNERS, id, p);
+export const kitUnlocked = (p, id) => unlocked(KITS, id, p);
+/** The chosen runner, or the Wayfarer when the choice is not (yet) unlocked. */
+export const chosenRunner = (p) => RUNNERS.find((r) => r.id === p.loadout.runner && runnerUnlocked(p, r.id)) || RUNNERS[0];
+export const chosenKit = (p) => KITS.find((k) => k.id === p.loadout.kit && kitUnlocked(p, k.id)) || KITS[0];
+/** Runners and kit pieces a rise in total fragments (from -> to) unlocks, as { runners, kit } names. */
+export function newlyUnlocked(from, to) {
+  const crossed = (e) => e.unlockAt > from && e.unlockAt <= to;
+  return { runners: RUNNERS.filter(crossed).map((r) => r.id), kit: KITS.filter(crossed).map((k) => k.id) };
+}
+
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
@@ -47,6 +75,7 @@ export function normalize(raw) {
     bestScores: {},
     tutorials: {},
     totals: { runs: 0, fragments: 0, dailies: {} },
+    loadout: { runner: 'wayfarer', kit: 'none' },
   };
   for (const [id, r] of Object.entries(obj(journey.completed))) {
     if (r && typeof r === 'object') out.journey.completed[id] = { score: Math.round(num(r.score)), finished: !!r.finished };
@@ -66,6 +95,9 @@ export function normalize(raw) {
   const t = obj(d.totals);
   out.totals.runs = Math.max(0, Math.round(num(t.runs)));
   out.totals.fragments = Math.max(0, Math.round(num(t.fragments)));
+  const lo = obj(d.loadout);
+  if (RUNNERS.some((r) => r.id === lo.runner)) out.loadout.runner = lo.runner;
+  if (KITS.some((k) => k.id === lo.kit)) out.loadout.kit = lo.kit;
   for (const [k, v] of Object.entries(obj(t.dailies))) if (Number.isFinite(v)) out.totals.dailies[k] = Math.round(v);
   return out;
 }
@@ -90,6 +122,7 @@ export function merge(local, remote) {
     if (!l || (v.unlockedAt && l.unlockedAt && v.unlockedAt < l.unlockedAt)) out.achievements[k] = v;
   }
   out.totals.runs = Math.max(a.totals.runs, b.totals.runs);
+  // the local choice stands (a copy without one is the default)
   out.totals.fragments = Math.max(a.totals.fragments, b.totals.fragments);
   for (const [d, v] of Object.entries(b.totals.dailies)) out.totals.dailies[d] = Math.max(num(out.totals.dailies[d]), v);
   return out;
